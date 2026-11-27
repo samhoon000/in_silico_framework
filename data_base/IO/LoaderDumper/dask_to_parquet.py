@@ -25,7 +25,7 @@ import pandas as pd
 import dask
 import json
 from . import parent_classes
-from data_base.utils import df_colnames_to_str, chunkIt, convertible_to_int
+from data_base.utils import df_colnames_to_str, convertible_to_int
 import json
 from .meta import save_object_meta, set_object_meta
 import logging
@@ -189,12 +189,21 @@ def dump(obj, savedir, schema=None, client=None, repartition = 10000, compressio
         index_name = obj.index.name
     
     # repartition the dataframe
-    if repartition:
-        if obj.npartitions >= repartition * 2:
-            divisions_concat = [chunk[0] for chunk in chunkIt(obj.divisions[:-1], repartition)] + [obj.divisions[-1]]
-            ddf_concat = dask.dataframe.from_delayed(divisions_concat)
-            ddf_concat.divisions = divisions_concat
-            obj = ddf_concat
+    if repartition and obj.npartitions >= repartition * 2:
+        boundaries = [
+            i * obj.npartitions // repartition for i in range(repartition + 1)
+        ]
+        partitions = obj.to_delayed()
+        merged_partitions = [
+            dask.delayed(pd.concat)(partitions[start:stop])
+            for start, stop in zip(boundaries, boundaries[1:])
+        ]
+        divisions = None
+        if obj.known_divisions:
+            divisions = tuple(obj.divisions[i] for i in boundaries)
+        obj = dask.dataframe.from_delayed(
+            merged_partitions, meta=obj._meta, divisions=divisions
+        )
     
     # construct delayeds to save the dataframe
     # Note: this converts the column names to string. These are reset to their original dtype at the end
